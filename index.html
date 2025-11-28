@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>终极粒子交互系统 Pro (Mobile)</title>
+    <style>
+        /* 基础设置 */
+        body { 
+            margin: 0; overflow: hidden; background-color: #010103;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            touch-action: none; /* 禁止手机浏览器默认的触摸滚动 */
+        }
+        
+        /* 主3D画布 */
+        #c { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1; }
+
+        /* --- 右下角监控器区域 --- */
+        #monitor-container {
+            position: absolute; bottom: 20px; right: 20px;
+            width: 240px; height: 180px; /* PC默认大小 */
+            background: #000;
+            border-radius: 12px; overflow: hidden;
+            border: 2px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+            z-index: 100;
+            transform: scaleX(-1); /* 镜像 */
+            transition: all 0.3s ease; /* 平滑过渡 */
+            pointer-events: none; /* 防止遮挡底部操作 */
+        }
+        /* 视频源 */
+        #input_video { 
+            width: 100%; height: 100%; object-fit: cover; 
+            opacity: 0.6; 
+        }
+        /* 骨架绘制层 */
+        #skeleton_canvas {
+            position: absolute; top: 0; left: 0;
+            width: 100%; height: 100%;
+        }
+
+        /* --- UI 界面 --- */
+        #ui-container {
+            position: absolute; top: 20px; left: 20px;
+            background: rgba(15, 15, 20, 0.6); 
+            backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+            padding: 15px; border-radius: 16px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            color: #eee; width: auto; max-width: 280px;
+            box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+            z-index: 100; transition: all 0.3s ease;
+        }
+        #ui-container.collapsed { padding: 10px 15px; }
+        #ui-container.collapsed .control-content { display: none; }
+        
+        h2 { 
+            margin: 0; font-size: 14px; font-weight: 600; letter-spacing: 1px; color: #fff; 
+            display: flex; justify-content: space-between; align-items: center; cursor: pointer;
+        }
+        h2 span { font-size: 10px; opacity: 0.5; font-weight: normal; }
+        .control-group { margin-top: 15px; }
+        label { display: block; font-size: 11px; color: #889; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.5px;}
+
+        .shape-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+        button {
+            background: rgba(255,255,255,0.08); border: none;
+            color: rgba(255,255,255,0.7); padding: 8px 0; border-radius: 6px;
+            cursor: pointer; font-size: 11px; transition: all 0.2s;
+        }
+        button.active { background: rgba(255,255,255,0.25); color: #fff; font-weight: 700; }
+
+        input[type="color"] {
+            -webkit-appearance: none; border: none; width: 100%; height: 28px; padding: 0;
+            border-radius: 6px; overflow: hidden; cursor: pointer;
+        }
+
+        #loader {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            color: #fff; font-size: 14px; text-align: center; z-index: 200; font-weight: 300; letter-spacing: 2px;
+            width: 80%;
+        }
+
+        /* --- 📱 手机端专用适配样式 --- */
+        @media (max-width: 600px) {
+            /* 缩小监控窗口 */
+            #monitor-container {
+                width: 120px; 
+                height: 90px;
+                bottom: 15px; 
+                right: 15px;
+            }
+            /* 调整UI面板位置和大小 */
+            #ui-container {
+                top: 15px; 
+                left: 15px;
+                max-width: 60%; /* 防止太宽 */
+                padding: 12px;
+            }
+            button { padding: 10px 0; } /* 增大触摸区域 */
+        }
+    </style>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/mrdoob/three.js@r128/examples/js/postprocessing/EffectComposer.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/mrdoob/three.js@r128/examples/js/postprocessing/RenderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/mrdoob/three.js@r128/examples/js/postprocessing/ShaderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/mrdoob/three.js@r128/examples/js/shaders/CopyShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/mrdoob/three.js@r128/examples/js/shaders/LuminosityHighPassShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/mrdoob/three.js@r128/examples/js/postprocessing/UnrealBloomPass.js"></script>
+</head>
+<body>
+
+    <canvas id="c"></canvas>
+    
+    <div id="monitor-container">
+        <video id="input_video" playsinline webkit-playsinline></video>
+        <canvas id="skeleton_canvas"></canvas>
+    </div>
+    
+    <div id="loader">系统初始化中...<br><span style="font-size:10px;opacity:0.5">请允许使用摄像头</span></div>
+
+    <div id="ui-container">
+        <h2 onclick="toggleUI()">控制终端 <span>[收起]</span></h2>
+        <div class="control-content">
+            <div class="control-group">
+                <label>模型选择</label>
+                <div class="shape-grid">
+                    <button onclick="setShape('heart')" class="active">❤️ 心形</button>
+                    <button onclick="setShape('sphere')">🔮 球体</button>
+                    <button onclick="setShape('saturn')">🪐 土星</button>
+                    <button onclick="setShape('flower')">🌸 花朵</button>
+                    <button onclick="setShape('cube')">🧊 魔方</button>
+                    <button onclick="setShape('buddha')">🧘 禅定</button>
+                </div>
+            </div>
+            <div class="control-group">
+                <label>能量颜色</label>
+                <input type="color" id="colorPicker" value="#00f2ff">
+            </div>
+            <div class="control-group" style="opacity: 0.6; font-size: 10px;">
+                状态: <span id="status-text">等待手势...</span>
+            </div>
+        </div>
+    </div>
+
+<script>
+    // --- 1. Three.js 场景设置 ---
+    const canvas = document.querySelector('#c');
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x010103, 0.005);
+
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+    camera.position.z = 30;
+
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, logarithmicDepthBuffer: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    // 限制像素比，防止高分屏手机发热
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5)); 
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.2;
+
+    // 后处理
+    const renderScene = new THREE.RenderPass(scene, camera);
+    const bloomPass = new THREE.UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 2.0, 0.6, 0.05);
+    const composer = new THREE.EffectComposer(renderer);
+    composer.addPass(renderScene);
+    composer.addPass(bloomPass);
+
+    // --- 粒子系统 ---
+    const isMobile = window.innerWidth < 600;
+    // 手机端减少粒子数量以保证流畅度
+    const particleCount = isMobile ? 10000 : 20000; 
+    
+    const geometry = new THREE.BufferGeometry();
+    const positions = new Float32Array(particleCount * 3);
+    const targetPositions = new Float32Array(particleCount * 3);
+    const explosionDirections = new Float32Array(particleCount * 3);
+    const colors = new Float32Array(particleCount * 3);
+    const randoms = new Float32Array(particleCount);
+
+    let userBaseColor = new THREE.Color(0x00f2ff);
+
+    for (let i = 0; i < particleCount; i++) {
+        const idx = i * 3;
+        positions[idx] = (Math.random() - 0.5) * 200;
+        positions[idx+1] = (Math.random() - 0.5) * 200;
+        positions[idx+2] = (Math.random() - 0.5) * 200;
+        targetPositions[idx] = positions[idx];
+        
+        const theta = Math.random() * Math.PI * 2;
+        const phi = Math.acos(2 * Math.random() - 1);
+        explosionDirections[idx] = Math.sin(phi) * Math.cos(theta);
+        explosionDirections[idx+1] = Math.sin(phi) * Math.sin(theta);
+        explosionDirections[idx+2] = Math.cos(phi);
+
+        randoms[i] = Math.random();
+    }
+
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+    const getSoftSprite = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 64; canvas.height = 64;
+        const ctx = canvas.getContext('2d');
+        const grad = ctx.createRadialGradient(32,32,2,32,32,32);
+        grad.addColorStop(0, 'rgba(255,255,255,1)'); 
+        grad.addColorStop(0.2, 'rgba(230,230,255,0.8)');
+        grad.addColorStop(0.5, 'rgba(100,100,255,0.2)');
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0,0,64,64);
+        return new THREE.CanvasTexture(canvas);
+    };
+
+    const material = new THREE.PointsMaterial({
+        size: isMobile ? 0.8 : 0.5, // 手机上稍微调大一点点可见度
+        map: getSoftSprite(),
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.8,
+        blending: THREE.AdditiveBlending, 
+        depthWrite: false
+    });
+
+    const particles = new THREE.Points(geometry, material);
+    scene.add(particles);
+
+    // --- 2. 形状算法 ---
+    let currentShape = 'heart';
+    function calculateTargetPositions(shape) {
+        currentShape = shape;
+        for (let i = 0; i < particleCount; i++) {
+            let x, y, z; const idx = i * 3; const u = Math.random() * Math.PI * 2; const v = Math.random() * Math.PI;
+            if (shape === 'heart') {
+                const phi = v; const theta = u;
+                x = 16 * Math.pow(Math.sin(theta), 3) * Math.sin(phi);
+                y = (13 * Math.cos(theta) - 5 * Math.cos(2*theta) - 2 * Math.cos(3*theta) - Math.cos(4*theta)) * Math.sin(phi);
+                z = 7 * Math.cos(phi); const randomFill = Math.pow(Math.random(), 0.5);
+                x *= randomFill; y *= randomFill; z *= randomFill * 1.8;
+            } else if (shape === 'sphere') {
+                const r = 12 * Math.pow(Math.random(), 0.4);
+                x = r * Math.sin(v) * Math.cos(u); y = r * Math.sin(v) * Math.sin(u); z = r * Math.cos(v);
+            } else if (shape === 'cube') {
+                const s = 18; x=(Math.random()-0.5)*s; y=(Math.random()-0.5)*s; z=(Math.random()-0.5)*s;
+            } else if (shape === 'flower') {
+                const k=6; const r=11*Math.cos(k*u)+4; x=r*Math.cos(u); y=r*Math.sin(u); z=(Math.random()-0.5)*7+Math.pow(r,2)/35;
+            } else if (shape === 'saturn') {
+                if (i<particleCount*0.5) {const r=8*Math.pow(Math.random(),0.4);x=r*Math.sin(v)*Math.cos(u);y=r*Math.sin(v)*Math.sin(u);z=r*Math.cos(v);}
+                else {const r=12+Math.random()*10;const PI2=Math.PI*2;const theta=Math.random()*PI2;x=r*Math.cos(theta);z=r*Math.sin(theta);y=(Math.random()-0.5)*0.6;const ang=0.4;const _x=x;x=_x*Math.cos(ang)-y*Math.sin(ang);y=_x*Math.sin(ang)+y*Math.cos(ang);}
+            } else if (shape === 'buddha') {
+                 if(i<particleCount*0.15){const r=3.5;x=r*Math.sin(v)*Math.cos(u);y=r*Math.sin(v)*Math.sin(u)+8;z=r*Math.cos(v);}
+                 else if(i<particleCount*0.6){const r=6*(1-(i/particleCount-0.15)*1.6);x=r*Math.cos(u);z=r*Math.sin(u);y=(Math.random()*10)-2;}
+                 else{const r=10*Math.sqrt(Math.random());x=r*Math.cos(u)*1.6;z=r*Math.sin(u);y=-3+(Math.random()-0.5);}
+            }
+            targetPositions[idx] = x; targetPositions[idx + 1] = y; targetPositions[idx + 2] = z;
+        }
+    }
+    const PI2 = Math.PI * 2; calculateTargetPositions('heart');
+
+    // --- UI 交互 ---
+    window.setShape = (name) => {
+        calculateTargetPositions(name);
+        document.querySelectorAll('.shape-grid button').forEach(b => b.classList.remove('active'));
+        event.target.classList.add('active');
+    }
+    function toggleUI() { document.getElementById('ui-container').classList.toggle('collapsed'); }
+    
+    document.getElementById('colorPicker').addEventListener('input', (e) => {
+        userBaseColor.set(e.target.value);
+    });
+
+    // --- 3. 手势识别 ---
+    let handState = { openness: 0, targetOpenness: 0 };
+    let handPos = { x: 0, y: 0, targetX: 0, targetY: 0 };
+
+    const videoElement = document.getElementById('input_video');
+    const skeletonCanvas = document.getElementById('skeleton_canvas');
+    const skeletonCtx = skeletonCanvas.getContext('2d');
+    const statusText = document.getElementById('status-text');
+
+    function onResults(results) {
+        document.getElementById('loader').style.display = 'none';
+        
+        skeletonCanvas.width = videoElement.clientWidth;
+        skeletonCanvas.height = videoElement.clientHeight;
+        skeletonCtx.clearRect(0, 0, skeletonCanvas.width, skeletonCanvas.height);
+        
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            const landmarks = results.multiHandLandmarks[0];
+
+            drawConnectors(skeletonCtx, landmarks, HAND_CONNECTIONS, {color: '#00f2ff', lineWidth: 2});
+            drawLandmarks(skeletonCtx, landmarks, {color: '#ffffff', lineWidth: 1, radius: 2});
+
+            // 计算手掌位置用于旋转
+            let centerX = (landmarks[0].x + landmarks[9].x) / 2;
+            let centerY = (landmarks[0].y + landmarks[9].y) / 2;
+            
+            // 增加旋转系数，让手机小屏幕操作更灵敏
+            handPos.targetX = (centerX - 0.5) * -3.0; 
+            handPos.targetY = (centerY - 0.5) * 2.5;
+
+            // 张合计算
+            const wrist = landmarks[0]; const tips = [8, 12, 16, 20]; let totalDist = 0;
+            tips.forEach(idx => { totalDist += Math.sqrt(Math.pow(landmarks[idx].x-wrist.x,2) + Math.pow(landmarks[idx].y-wrist.y,2)); });
+            const avgDist = totalDist / 4;
+            const palmSize = Math.sqrt(Math.pow(landmarks[5].x-wrist.x, 2) + Math.pow(landmarks[5].y-wrist.y, 2));
+            let rawOpenness = (avgDist / palmSize - 1.5) / 1.3;
+            handState.targetOpenness = Math.max(0, Math.min(1, rawOpenness));
+
+            statusText.innerText = rawOpenness > 0.6 ? "能量释放 (张开)" : (rawOpenness < 0.3 ? "核心聚变 (握拳)" : "追踪中...");
+
+        } else {
+            handPos.targetX = 0; handPos.targetY = 0;
+            handState.targetOpenness = 0;
+            statusText.innerText = "等待手势...";
+        }
+    }
+
+    const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+    hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+    hands.onResults(onResults);
+
+    // 手机端优化：降低输入分辨率以提高处理速度
+    const cameraUtils = new Camera(videoElement, {
+        onFrame: async () => { await hands.send({image: videoElement}); },
+        width: isMobile ? 360 : 480, // 手机使用低分辨率，PC使用正常分辨率
+        height: isMobile ? 270 : 360,
+        facingMode: "user"
+    });
+    cameraUtils.start();
+
+    // --- 4. 动画循环 ---
+    let time = 0;
+    const tempColor = new THREE.Color();
+    const secondaryColorOffset = new THREE.Color(0x3300aa); 
+
+    function animate() {
+        requestAnimationFrame(animate);
+        time += 0.01;
+
+        handState.openness += (handState.targetOpenness - handState.openness) * 0.1;
+        handPos.x += (handPos.targetX - handPos.x) * 0.05;
+        handPos.y += (handPos.targetY - handPos.y) * 0.05;
+
+        scene.rotation.y = handPos.x * 0.5 + Math.sin(time * 0.1) * 0.1;
+        scene.rotation.x = handPos.y * 0.3;
+
+        const positionsArray = particles.geometry.attributes.position.array;
+        const colorsArray = particles.geometry.attributes.color.array;
+        
+        const explosionStrength = 45;
+        const secondaryColor = userBaseColor.clone().lerp(secondaryColorOffset, 0.4);
+
+        for (let i = 0; i < particleCount; i++) {
+            const idx = i * 3;
+            const noiseX = Math.sin(time * 1.5 + randoms[i] * PI2) * 0.3;
+            const noiseY = Math.cos(time * 1.7 + randoms[i] * PI2) * 0.3;
+            const noiseZ = Math.sin(time * 1.9 + randoms[i] * PI2) * 0.3;
+
+            const tx = targetPositions[idx] + noiseX; 
+            const ty = targetPositions[idx+1] + noiseY; 
+            const tz = targetPositions[idx+2] + noiseZ;
+            
+            const openFactor = handState.openness * (1 + Math.sin(time*2 + randoms[i])*0.2); 
+            const ex = tx + explosionDirections[idx] * openFactor * explosionStrength;
+            const ey = ty + explosionDirections[idx+1] * openFactor * explosionStrength;
+            const ez = tz + explosionDirections[idx+2] * openFactor * explosionStrength;
+
+            positionsArray[idx] += (ex - positionsArray[idx]) * 0.07;
+            positionsArray[idx+1] += (ey - positionsArray[idx+1]) * 0.07;
+            positionsArray[idx+2] += (ez - positionsArray[idx+2]) * 0.07;
+
+            const dist = Math.sqrt(positionsArray[idx]**2 + positionsArray[idx+1]**2 + positionsArray[idx+2]**2);
+            let distRatio = dist / 45; distRatio = Math.min(1, distRatio);
+            
+            tempColor.copy(userBaseColor).lerp(secondaryColor, distRatio * 0.8);
+            let brightness = (1.5 - distRatio * 0.8) * (1 + (1-handState.openness)*0.5);
+
+            colorsArray[idx] = tempColor.r * brightness;
+            colorsArray[idx+1] = tempColor.g * brightness;
+            colorsArray[idx+2] = tempColor.b * brightness;
+        }
+
+        particles.geometry.attributes.position.needsUpdate = true;
+        particles.geometry.attributes.color.needsUpdate = true;
+
+        composer.render();
+    }
+    animate();
+
+    window.addEventListener('resize', () => {
+        const width = window.innerWidth; const height = window.innerHeight;
+        camera.aspect = width / height; camera.updateProjectionMatrix();
+        renderer.setSize(width, height); composer.setSize(width, height);
+    });
+</script>
+</body>
+</html>
